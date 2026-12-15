@@ -4,7 +4,7 @@ use crate::{
     glyphs::Cell,
     mesh::Vertex,
     spatial::Geometry,
-    terminal::LABEL_FG,
+    terminal::{LABEL_FG, ROUTE_FG},
     view::{MAX_TILE_ZOOM, TileId, Transform, View, WORLD_METRES, mercator},
 };
 
@@ -277,6 +277,12 @@ pub fn labels(
                 && !occupied[..used]
                     .iter()
                     .any(|&[other_row, lo, hi]| row == other_row && left <= hi && left + len >= lo)
+                && {
+                    let start = row as usize * width + left as usize;
+                    !cells[start..start + len as usize]
+                        .iter()
+                        .any(|cell| cell.fg == ROUTE_FG)
+                }
         }) else {
             continue;
         };

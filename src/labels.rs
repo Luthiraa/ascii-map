@@ -3,7 +3,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::{
     glyphs::Cell,
-    terminal::{LABEL_AREA, LABEL_FG, LABEL_ROAD, LABEL_WATER},
+    terminal::{LABEL_AREA, LABEL_FG, LABEL_ROAD, LABEL_WATER, ROUTE_FG},
     view::Transform,
 };
 
@@ -183,7 +183,7 @@ pub fn draw<'a>(
                     let start = (test_row * width + start) as usize;
                     !cells[start..start + len as usize]
                         .iter()
-                        .any(|cell| cell.fg == LABEL_FG)
+                        .any(|cell| matches!(cell.fg, LABEL_FG | ROUTE_FG))
                 })
         }) else {
             continue;

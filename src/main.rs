@@ -232,7 +232,13 @@ fn main() -> Result<()> {
         };
         interact(&mut view, &mut map, color, label, args.offline, nav)
     } else {
-        snapshot(&view, &mut map, args.snapshot.unwrap_or([100, 35]), color)
+        snapshot(
+            &view,
+            &mut map,
+            args.snapshot.unwrap_or([100, 35]),
+            color,
+            place.as_ref().map(|place| place.coords),
+        )
     }
 }
 
@@ -271,7 +277,14 @@ impl Map {
         })
     }
 
-    fn draw(&mut self, view: &View, size: [u16; 2], locations: &[Placement]) -> Result<()> {
+    fn draw(
+        &mut self,
+        view: &View,
+        size: [u16; 2],
+        locations: &[Placement],
+        route: &[[f64; 2]],
+        pin: Option<[f64; 2]>,
+    ) -> Result<()> {
         self.scene.update(view, locations, &self.tiles);
         let transform = view.transform(size, self.scene.origin);
         self.pan = self
@@ -282,6 +295,15 @@ impl Map {
             .compose(&self.samples, size, self.ascii, self.color, self.pan);
         self.cells.clear();
         self.cells.extend_from_slice(surface);
+        route_overlay::draw(
+            view,
+            &transform,
+            self.scene.origin,
+            size,
+            &mut self.cells,
+            route,
+            pin,
+        );
         if self.labels {
             let names =
                 landmarks::labels(view, size, &transform, self.scene.origin, &mut self.cells);
@@ -359,7 +381,13 @@ impl Scene {
     }
 }
 
-fn snapshot(view: &View, map: &mut Map, size: [u16; 2], color: bool) -> Result<()> {
+fn snapshot(
+    view: &View,
+    map: &mut Map,
+    size: [u16; 2],
+    color: bool,
+    pin: Option<[f64; 2]>,
+) -> Result<()> {
     let locations = view.tiles(size[0], size[1]);
     let deadline = Instant::now() + Duration::from_secs(20);
     let progress = loop {
@@ -381,7 +409,7 @@ fn snapshot(view: &View, map: &mut Map, size: [u16; 2], color: bool) -> Result<(
             progress.ready, progress.total
         );
     }
-    map.draw(view, size, &locations)?;
+    map.draw(view, size, &locations, &[], pin)?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     terminal::snapshot(&mut out, size[0], &map.cells, color)?;
     writeln!(out, "{ATTRIBUTION}")?;
@@ -436,21 +464,11 @@ fn interact(
             loading = progress.ready + progress.failed < progress.total;
             let status = status(&progress, offline);
             if changed || improved || renderer_changed || reset {
-                map.draw(view, size, &locations)?;
-                let camera = view.transform(size, map.scene.origin);
                 let points = nav
                     .route
                     .as_ref()
                     .map_or(&[][..], |route| route.points.as_slice());
-                route_overlay::draw(
-                    view,
-                    &camera,
-                    map.scene.origin,
-                    size,
-                    &mut map.cells,
-                    points,
-                    nav.pin,
-                );
+                map.draw(view, size, &locations, points, nav.pin)?;
             }
             if changed || improved || renderer_changed || reset || status != previous_status {
                 let (lat, lon) = view.coords();
