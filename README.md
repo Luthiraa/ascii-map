@@ -4,9 +4,9 @@ A Rust terminal map of real cities with an orthographic 3D camera. The viewer us
 
 ## Demo
 
-[![Animated terminal demo showing 3D Paris, address search, and directions in Toronto](https://raw.githubusercontent.com/Luthiraa/ascii-map/v2.1.0/docs/demo.webp)](https://github.com/Luthiraa/ascii-map/releases/download/v2.1.0/ascii-map-demo.mp4)
+[![Animated terminal demo showing 3D Paris, address search, and directions in Toronto](https://raw.githubusercontent.com/Luthiraa/ascii-map/main/docs/demo.webp)](https://github.com/Luthiraa/ascii-map/releases/download/v2.1.0/ascii-map-demo.mp4)
 
-[Watch the 28-second MP4](https://github.com/Luthiraa/ascii-map/releases/download/v2.1.0/ascii-map-demo.mp4)
+[Watch the 16-second demo at 60 fps](https://github.com/Luthiraa/ascii-map/releases/download/v2.1.0/ascii-map-demo.mp4)
 
 ## Run
 
