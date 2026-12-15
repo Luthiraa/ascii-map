@@ -2,6 +2,12 @@
 
 A Rust terminal map of real cities with an orthographic 3D camera. The viewer uses shaded building footprints, directional streets, rivers, and parks. The default city views include named landmarks so you can orient yourself as you pan or rotate.
 
+## Demo
+
+[![Animated terminal demo showing 3D Paris, address search, and directions in Toronto](https://raw.githubusercontent.com/Luthiraa/ascii-map/v2.1.0/docs/demo.webp)](https://github.com/Luthiraa/ascii-map/releases/download/v2.1.0/ascii-map-demo.mp4)
+
+[Watch the 28-second MP4](https://github.com/Luthiraa/ascii-map/releases/download/v2.1.0/ascii-map-demo.mp4)
+
 ## Run
 
 Build with a recent stable Rust toolchain and a native C compiler and linker.
