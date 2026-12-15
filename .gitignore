@@ -1,7 +1,5 @@
-node_modules/
-dist/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
+/target/
 .DS_Store
+/native/
+/node_modules/
+/ascii-map-cli-*.tgz

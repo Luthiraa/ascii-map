@@ -1,0 +1,95 @@
+name: Native npm package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified package through npm trusted publishing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, runner: ubuntu-22.04, arch: x64, target: x86_64-unknown-linux-gnu }
+          - { platform: linux-arm64, runner: ubuntu-22.04-arm, arch: arm64, target: aarch64-unknown-linux-gnu }
+          - { platform: darwin-x64, runner: macos-15-intel, arch: x64, target: x86_64-apple-darwin }
+          - { platform: darwin-arm64, runner: macos-15, arch: arm64, target: aarch64-apple-darwin }
+          - { platform: win32-x64, runner: windows-2022, arch: x64, target: x86_64-pc-windows-msvc }
+          - { platform: win32-arm64, runner: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
+      - run: rustup toolchain install stable-${{ matrix.target }} --profile minimal && rustup default stable-${{ matrix.target }}
+      - run: cargo test --locked
+      - run: cargo test --locked --no-default-features
+      - run: npm run build
+      - run: npm test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform }}
+          path: native/${{ matrix.platform }}/
+          if-no-files-found: error
+
+  package:
+    runs-on: ubuntu-22.04
+    needs: native
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: artifacts
+      - name: Pack and smoke-test the tarball
+        run: |
+          for artifact in artifacts/native-*; do
+            platform="${artifact#artifacts/native-}"
+            mkdir -p "native/$platform"
+            cp "$artifact"/ascii-map* "native/$platform/"
+          done
+          chmod +x native/*/ascii-map
+          node scripts/package-native.mjs verify
+          npm pack --pack-destination "$RUNNER_TEMP"
+          archive=$(find "$RUNNER_TEMP" -maxdepth 1 -name 'ascii-map-cli-*.tgz' -print -quit)
+          test -n "$archive"
+          npm install --ignore-scripts --prefix "$RUNNER_TEMP/verify" "$archive"
+          "$RUNNER_TEMP/verify/node_modules/.bin/ascii-map" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ascii-map-cli-npm
+          path: ${{ runner.temp }}/ascii-map-cli-*.tgz
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ascii-map-cli-npm
+      - run: npm publish ./ascii-map-cli-*.tgz --access public
