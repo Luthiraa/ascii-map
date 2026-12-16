@@ -18,7 +18,7 @@ pub struct Batch {
 
 impl Geometry {
     pub fn partition(vertices: Vec<Vertex>) -> Self {
-        const SIDE: usize = 12;
+        const SIDE: usize = 24;
         let mut bins = std::array::from_fn::<_, { SIDE * SIDE }, _>(|_| Vec::new());
         for face in vertices.as_chunks::<3>().0 {
             let bin = |axis| {

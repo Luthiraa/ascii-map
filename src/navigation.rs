@@ -108,6 +108,24 @@ pub enum Update {
     Fit,
 }
 
+#[derive(Clone, Copy)]
+pub enum LineStyle {
+    Title,
+    InputRow,
+    Focus,
+    Selected,
+    Text,
+    Muted,
+    Status,
+    Hint,
+}
+
+pub struct PanelLine {
+    pub row: u16,
+    pub text: String,
+    pub style: LineStyle,
+}
+
 pub struct Navigation {
     panel: Panel,
     field: Field,
@@ -200,11 +218,16 @@ impl Navigation {
 
     fn edited(&mut self) {
         match self.field {
-            Field::From => self.origin = None,
-            Field::To => self.destination = None,
+            Field::From => {
+                self.origin = None;
+                self.route = None;
+            }
+            Field::To => {
+                self.destination = None;
+                self.route = None;
+            }
             Field::Search => {}
         }
-        self.route = None;
         self.results.clear();
         self.message.clear();
     }
@@ -241,6 +264,10 @@ impl Navigation {
     }
 
     fn send(&mut self, request: Request) {
+        let pending = match &request {
+            Request::Search(..) => "Searching...",
+            Request::Route(..) => "Finding route...",
+        };
         if self.offline {
             self.message = "Address search and directions need a connection.".into();
             return;
@@ -277,7 +304,7 @@ impl Navigation {
             .as_ref()
             .is_some_and(|w| w.0.send(request).is_ok());
         self.message = if self.busy {
-            "Working...".into()
+            pending.into()
         } else {
             "Map service unavailable.".into()
         };
@@ -389,6 +416,8 @@ impl Navigation {
                 }
                 KeyCode::F(2) => {
                     self.mode = self.mode.next();
+                    self.route = None;
+                    self.editing = true;
                     if self.origin.is_some() && self.destination.is_some() {
                         self.calculate();
                     }
@@ -460,109 +489,174 @@ impl Navigation {
         Update::Nothing
     }
 
-    pub fn lines(&self, columns: u16, rows: u16) -> Vec<String> {
-        let w = usize::from(columns).saturating_sub(2);
-        let h = usize::from(rows);
+    pub fn lines(&self, columns: u16, rows: u16) -> Vec<PanelLine> {
+        use LineStyle::*;
+
+        let width = usize::from(columns.saturating_sub(3));
+        let limit = usize::from(rows.saturating_sub(1));
         let mut lines = Vec::new();
-        let prompt = |title: &str, input: &Input, placeholder: &str, active| {
-            let value = if active {
-                input.prompt(w.saturating_sub(title.len() + 1))
+        if !self.open() || limit == 0 || width == 0 {
+            return lines;
+        }
+        let mut push = |row: usize, text: String, style| {
+            if row < limit {
+                lines.push(PanelLine {
+                    row: row as u16,
+                    text: ellipsis(&text, width),
+                    style,
+                });
+            }
+        };
+        let field = |label: &str, input: &Input, placeholder: &str, focused| {
+            let value = if focused {
+                input.prompt(width.saturating_sub(label.len() + 1))
             } else if input.text.is_empty() {
                 placeholder.to_owned()
             } else {
                 safe_text(&input.text)
             };
-            format!("{title} {value}")
+            (
+                format!("{label} {value}"),
+                if focused { Focus } else { InputRow },
+            )
         };
-        match self.panel {
-            Panel::Search => {
-                lines.push("Find an address or place".into());
-                lines.push(prompt(">", &self.search, "", true));
-            }
-            Panel::Directions => {
-                lines.push(format!("Directions / {}", self.mode.title()));
-                lines.push(prompt(
-                    "From",
-                    &self.from,
-                    "Map center",
-                    self.editing && self.field == Field::From,
-                ));
-                lines.push(prompt(
-                    "To  ",
-                    &self.to,
-                    "Address or place",
-                    self.editing && self.field == Field::To,
-                ));
-            }
-            Panel::Closed => return lines,
-        }
+
+        let mut row = if self.panel == Panel::Search {
+            push(0, "Search".into(), Title);
+            let (text, style) = field(">", &self.search, "", true);
+            push(1, text, style);
+            2
+        } else {
+            push(0, format!("Directions / {}", self.mode.title()), Title);
+            let (text, style) = field(
+                "From",
+                &self.from,
+                "Map center",
+                self.editing && self.field == Field::From,
+            );
+            push(1, text, style);
+            let (text, style) = field(
+                "To  ",
+                &self.to,
+                "Address or place",
+                self.editing && self.field == Field::To,
+            );
+            push(2, text, style);
+            3
+        };
+
         if !self.message.is_empty() {
-            lines.push(safe_text(&self.message));
-        }
-        if !self.results.is_empty() {
-            let available = h.saturating_sub(lines.len() + 1);
-            let name_rows = if available >= 4 { 2 } else { 1 };
-            let count = (available / name_rows).max(1);
-            let start = self.selected.saturating_sub(count - 1);
+            // Keep the first status line next to the fields in short terminals.
+            row += usize::from(limit > row + 2);
+            for line in wrap(&safe_text(&self.message), width).into_iter().take(2) {
+                push(row, line, Status);
+                row += 1;
+            }
+        } else if !self.results.is_empty() {
+            row += usize::from(limit > row + 3);
+            let available = limit.saturating_sub(row);
+            let result_rows = if available >= 4 { 2 } else { 1 };
+            let count = available / result_rows;
+            let start = (self.selected + 1)
+                .saturating_sub(count)
+                .min(self.results.len().saturating_sub(count));
             for (i, place) in self.results.iter().enumerate().skip(start).take(count) {
-                let primary = if name_rows == 2 {
+                let (marker, style) = if i == self.selected {
+                    (">", Selected)
+                } else {
+                    (" ", Text)
+                };
+                let title = if result_rows == 2 {
                     &place.title
                 } else {
                     &place.address
                 };
-                lines.push(format!(
-                    "{} {}",
-                    if i == self.selected { ">" } else { " " },
-                    safe_text(primary)
-                ));
-                if name_rows == 2 && place.address != place.title {
+                push(row, format!("{marker} {}", safe_text(title)), style);
+                row += 1;
+                if result_rows == 2 {
                     let context = place
                         .address
                         .strip_prefix(&place.title)
                         .and_then(|rest| rest.strip_prefix(", "))
                         .unwrap_or(&place.address);
-                    lines.push(format!("  {}", safe_text(context)));
+                    if context != place.title {
+                        push(row, format!("  {}", safe_text(context)), Muted);
+                    }
+                    row += 1;
                 }
             }
         } else if let Some(route) = &self.route {
-            lines.push(format!(
-                "{}  /  {}",
-                distance(route.distance),
-                duration(route.duration)
-            ));
-            let content_rows = h.saturating_sub(lines.len() + 2);
+            row += usize::from(limit > row + 3);
+            push(
+                row,
+                format!(
+                    "{}  /  {}",
+                    duration(route.duration),
+                    distance(route.distance)
+                ),
+                Title,
+            );
+            row += 1;
             for (i, step) in route.steps.iter().enumerate().skip(self.step) {
-                let numbered = format!("{}. {}", i + 1, safe_text(step));
-                for line in wrap(&numbered, w) {
-                    if lines.len() >= h.saturating_sub(2) {
+                let focused = i == self.step;
+                let marker = if focused { ">" } else { " " };
+                let prefix = format!("{marker} {}. ", i + 1);
+                let indent = " ".repeat(prefix.len());
+                let text = safe_text(step);
+                for (j, line) in wrap(&text, width.saturating_sub(prefix.len()))
+                    .into_iter()
+                    .enumerate()
+                {
+                    let start = if j == 0 { &prefix } else { &indent };
+                    push(
+                        row,
+                        format!("{start}{line}"),
+                        if focused { Selected } else { Text },
+                    );
+                    row += 1;
+                    if row >= limit {
                         break;
                     }
-                    lines.push(line);
                 }
-                if i - self.step >= content_rows || lines.len() >= h.saturating_sub(2) {
+                if row >= limit {
                     break;
                 }
             }
+        } else if self.panel == Panel::Search && limit > row + 1 {
+            push(row + 1, "Address, place, or coordinates".into(), Muted);
         }
-        lines.truncate(h.saturating_sub(1));
-        if self.has_route() && h > lines.len() + 1 {
-            lines.push("OSRM / FOSSGIS".into());
-        }
-        if h != 0 {
-            lines.push(
-                if !self.results.is_empty() {
-                    "Arrows select  Enter choose  Esc close"
-                } else if self.panel == Panel::Search {
-                    "Enter search  Esc close"
-                } else if self.editing {
-                    "Tab field  Enter search  F2 mode  Esc"
-                } else {
-                    "Arrows steps  F fit  Tab edit  Esc"
-                }
-                .into(),
-            );
-        }
-        lines.into_iter().map(|line| clip(&line, w)).collect()
+
+        let hints: [&str; 3] = if !self.results.is_empty() {
+            [
+                "Up/Down select  Enter choose  Esc",
+                "Enter choose  Esc",
+                "Enter",
+            ]
+        } else if self.panel == Panel::Search {
+            ["Enter search  Esc close", "Enter search  Esc", "Enter"]
+        } else if self.editing {
+            [
+                "Tab fields  Enter search  F2 mode  Esc",
+                "Tab  Enter  F2  Esc",
+                "Tab / F2",
+            ]
+        } else {
+            [
+                "Up/Down steps  F fit  Tab edit  Esc",
+                "Steps  F fit  Tab  Esc",
+                "F fit",
+            ]
+        };
+        let hint = hints
+            .into_iter()
+            .find(|text| text.len() <= width)
+            .unwrap_or(hints[2]);
+        lines.push(PanelLine {
+            row: rows - 1,
+            text: clip(hint, width),
+            style: Hint,
+        });
+        lines
     }
 }
 
@@ -585,6 +679,16 @@ pub fn safe_text(text: &str) -> String {
 
 fn clip(text: &str, width: usize) -> String {
     text.chars().take(width).collect()
+}
+
+fn ellipsis(text: &str, width: usize) -> String {
+    if width > 0 && text.chars().count() > width {
+        let mut clipped = clip(text, width - 1);
+        clipped.push('…');
+        clipped
+    } else {
+        clip(text, width)
+    }
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {

@@ -22,6 +22,7 @@ pub struct Renderer {
     ranges: Vec<Range<u32>>,
     previous: Option<FrameState>,
     strip: Vec<u8>,
+    workers: usize,
     #[cfg(feature = "gpu")]
     gpu: Option<gpu::Gpu>,
     #[cfg(feature = "gpu")]
@@ -59,6 +60,7 @@ impl Renderer {
             ranges: Vec::new(),
             previous: None,
             strip: Vec::new(),
+            workers: std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
             #[cfg(feature = "gpu")]
             gpu,
             #[cfg(feature = "gpu")]
@@ -112,11 +114,14 @@ impl Renderer {
         let can_reuse = !self.require_gpu;
         #[cfg(not(feature = "gpu"))]
         let can_reuse = true;
-        if can_reuse && let Some([dx, dy]) = last.and_then(|old| old.translation(frame)) {
+        if let Some([dx, dy]) = last.and_then(|old| old.translation(frame)) {
+            if dx == 0 && dy == 0 {
+                return Ok(Some([0; 2]));
+            }
             let [width, height] = size;
             let ax = dx.unsigned_abs();
             let ay = dy.unsigned_abs();
-            if ax < width / 4 && ay < height / 4 {
+            if can_reuse && ax < width / 4 && ay < height / 4 {
                 shift_samples(cells, width, height, dx, dy);
                 let retained_y = if dy > 0 { ay } else { 0 };
                 if ax > 0 {
@@ -132,17 +137,23 @@ impl Renderer {
                 return Ok((dx % 2 == 0 && dy % 4 == 0).then_some([dx / 2, dy / 4]));
             }
         }
-        geometry.visible(&transform, &mut self.ranges);
         #[cfg(feature = "gpu")]
         if let Some(gpu) = &mut self.gpu {
+            geometry.visible(&transform, &mut self.ranges);
             match gpu.draw(geometry, &self.ranges, transform, size, cells) {
                 Ok(()) => return Ok(None),
                 Err(error) if self.require_gpu => bail!("GPU rendering failed: {error:#}"),
                 Err(_) => self.gpu = None,
             }
         }
-        self.cpu
-            .draw_visible(geometry, &self.ranges, transform, size, cells);
+        if self.workers > 1 && u32::from(size[0]) * u32::from(size[1]) >= 160_000 {
+            self.cpu
+                .draw_bands(geometry, transform, size, cells, self.workers);
+        } else {
+            geometry.visible(&transform, &mut self.ranges);
+            self.cpu
+                .draw_visible(geometry, &self.ranges, transform, size, cells);
+        }
         Ok(None)
     }
 
@@ -233,6 +244,42 @@ struct Cpu {
 }
 
 impl Cpu {
+    fn draw_bands(
+        &mut self,
+        geometry: &Geometry,
+        camera: Transform,
+        size: [u16; 2],
+        cells: &mut Vec<u8>,
+        workers: usize,
+    ) {
+        self.clear(size, cells);
+        let [width, height] = size.map(usize::from);
+        let rows = height.div_ceil(workers);
+        let chunk = rows * width;
+        std::thread::scope(|scope| {
+            for (i, (pixels, depths)) in cells
+                .chunks_mut(chunk)
+                .zip(self.depths.chunks_mut(chunk))
+                .enumerate()
+            {
+                scope.spawn(move || {
+                    let band = i * rows..i * rows + pixels.len() / width;
+                    let mut cull = camera;
+                    let band_height = band.len() as f32;
+                    cull.rows[1] = cull.rows[1].map(|v| v * height as f32 / band_height);
+                    cull.rows[1][3] +=
+                        (2.0 * band.start as f32 - height as f32) / band_height + 1.0;
+                    let mut ranges = Vec::new();
+                    geometry.visible(&cull, &mut ranges);
+                    for range in ranges {
+                        let mesh = &geometry.vertices[range.start as usize..range.end as usize];
+                        Self::draw(mesh, camera, size, band.clone(), pixels, depths);
+                    }
+                });
+            }
+        });
+    }
+
     fn draw_visible(
         &mut self,
         geometry: &Geometry,
@@ -244,7 +291,14 @@ impl Cpu {
         self.clear(size, cells);
         for range in ranges {
             let vertices = &geometry.vertices[range.start as usize..range.end as usize];
-            self.draw(vertices, transform, size, cells);
+            Self::draw(
+                vertices,
+                transform,
+                size,
+                0..usize::from(size[1]),
+                cells,
+                &mut self.depths,
+            );
         }
     }
 
@@ -255,8 +309,15 @@ impl Cpu {
         self.depths.fill(1.0);
     }
 
-    fn draw(&mut self, mesh: &[Vertex], transform: Transform, size: [u16; 2], cells: &mut [u8]) {
-        let [width, height] = size.map(usize::from);
+    fn draw(
+        mesh: &[Vertex],
+        transform: Transform,
+        size: [u16; 2],
+        rows: Range<usize>,
+        cells: &mut [u8],
+        depths: &mut [f32],
+    ) {
+        let width = usize::from(size[0]);
         let [sx, sy] = size.map(|v| f32::from(v) * 0.5);
         for face in mesh.as_chunks::<3>().0 {
             let mut material = face[0].material as u8;
@@ -277,14 +338,13 @@ impl Cpu {
             };
             let [a, mut b, mut c] = face.each_ref().map(project);
             let bounds = |axis: usize, limit: usize| {
-                let min = (a[axis].min(b[axis]).min(c[axis]) - 0.5).ceil().max(0.0);
-                let max = (a[axis].max(b[axis]).max(c[axis]) + 0.5)
-                    .floor()
-                    .min(limit as f32);
-                min as usize..max as usize
+                let min = (a[axis].min(b[axis]).min(c[axis]) - 0.5).ceil() as usize;
+                let max = (a[axis].max(b[axis]).max(c[axis]) + 0.5).floor() as usize;
+                min..max.min(limit)
             };
             let xs = bounds(0, width);
-            let ys = bounds(1, height);
+            let ys = bounds(1, rows.end);
+            let ys = ys.start.max(rows.start)..ys.end;
             if xs.is_empty() || ys.is_empty() {
                 continue;
             }
@@ -301,17 +361,40 @@ impl Cpu {
                 area = -area;
             }
             let inv_area = area.recip();
+            // For broad, thin triangles, intersect each scanline with the edges
+            // before testing samples. The exact edge tests below still decide coverage.
+            let scan = (xs.len() >= 12 && ys.len() >= 4).then(|| {
+                [[a, b], [b, c], [c, a]].map(|[start, end]| {
+                    let slope = (end[0] - start[0]) / (end[1] - start[1]);
+                    (start, end, slope)
+                })
+            });
             for y in ys {
-                for x in xs.clone() {
-                    let point = [x as f32 + 0.5, y as f32 + 0.5];
+                let py = y as f32 + 0.5;
+                let mut columns = xs.clone();
+                if let Some(edges) = scan {
+                    for ([ex, ey], [_, end_y], slope) in edges {
+                        if ey != end_y {
+                            let x = ex + (py - ey) * slope - 0.5;
+                            // Keep one sample of slack for floating-point roundoff.
+                            if end_y > ey {
+                                columns.end = columns.end.min((x + 2.0) as usize);
+                            } else {
+                                columns.start = columns.start.max((x - 1.0) as usize);
+                            }
+                        }
+                    }
+                }
+                for x in columns {
+                    let point = [x as f32 + 0.5, py];
                     let u = edge(b, c, point);
                     let v = edge(c, a, point);
                     let w = edge(a, b, point);
                     if u >= 0.0 && v >= 0.0 && w >= 0.0 {
                         let depth = (u * za + v * zb + w * zc) * inv_area;
-                        let index = y * width + x;
-                        if depth >= 0.0 && depth < self.depths[index] {
-                            self.depths[index] = depth;
+                        let index = (y - rows.start) * width + x;
+                        if depth >= 0.0 && depth < depths[index] {
+                            depths[index] = depth;
                             cells[index] = material;
                         }
                     }
@@ -398,11 +481,53 @@ mod tests {
         let mut cells = Vec::new();
         let mut cpu = Cpu::default();
         cpu.clear([40, 20], &mut cells);
-        cpu.draw(&[roof, road].concat(), transform, [40, 20], &mut cells);
+        Cpu::draw(
+            &[roof, road].concat(),
+            transform,
+            [40, 20],
+            0..20,
+            &mut cells,
+            &mut cpu.depths,
+        );
         let center = cells[10 * 40 + 20];
         assert_eq!(center, 12);
         cpu.clear([40, 20], &mut cells);
-        cpu.draw(&[road, roof].concat(), transform, [40, 20], &mut cells);
+        Cpu::draw(
+            &[road, roof].concat(),
+            transform,
+            [40, 20],
+            0..20,
+            &mut cells,
+            &mut cpu.depths,
+        );
         assert_eq!(cells[10 * 40 + 20], center);
+    }
+
+    #[test]
+    fn bands_match_serial_rasterization_at_their_boundaries() {
+        let view = View::new(0.0, 0.0, 14.6, false);
+        let size = [172, 141];
+        let camera = view.transform(size, view.origin());
+        let triangles = [
+            ([[-0.6, -0.5, 0.0], [0.6, 0.5, 0.0], [0.6, 0.56, 0.0]], 7),
+            ([[-0.2, -0.2, 0.1], [0.2, -0.2, 0.1], [0.2, 0.3, 0.1]], 12),
+            ([[-0.2, -0.2, 0.1], [0.2, 0.3, 0.1], [-0.2, 0.3, 0.1]], 12),
+        ];
+        let mut geometry = Geometry::default();
+        for (points, material) in triangles {
+            geometry.push(&points.map(|position| Vertex {
+                position,
+                material,
+                bias: 0.0,
+            }));
+        }
+        let mut cpu = Cpu::default();
+        let mut ranges = Vec::new();
+        let mut serial = Vec::new();
+        let mut bands = Vec::new();
+        geometry.visible(&camera, &mut ranges);
+        cpu.draw_visible(&geometry, &ranges, camera, size, &mut serial);
+        cpu.draw_bands(&geometry, camera, size, &mut bands, 4);
+        assert_eq!(serial, bands);
     }
 }

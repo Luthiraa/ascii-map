@@ -31,6 +31,7 @@ use view::{Placement, View};
 const MAX_SIZE: [u16; 2] = [360, 160];
 const ATTRIBUTION: &str = "(c) OpenStreetMap contributors | OpenMapTiles | OpenFreeMap";
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const PAN_INTERVAL: Duration = Duration::from_millis(16);
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -429,10 +430,14 @@ fn interact(
     let (width, height) = crossterm::terminal::size()?;
     let mut terminal_size = [width, height];
     let mut changed = true;
+    let mut panel_changed = false;
     let mut reset = true;
     let mut help = false;
     let mut previous_status = String::new();
     let mut locations = Vec::new();
+    let mut previous_size = [0; 2];
+    let mut previous_route = false;
+    let mut pan = Pan::default();
     loop {
         let [width, height] = terminal_size;
         let small = width < 12 || height < CHROME_ROWS + 8;
@@ -441,7 +446,12 @@ fn interact(
             height.saturating_sub(CHROME_ROWS).min(MAX_SIZE[1]),
         ];
         let (size, panel_size) = layout(content, nav.open());
-        changed |= apply_navigation(nav.poll(), view, &mut label, &nav, size);
+        let update = nav.poll();
+        if matches!(update, navigation::Update::Go(_) | navigation::Update::Fit) {
+            pan = Pan::default();
+        }
+        panel_changed |= apply_navigation(update, view, &mut label, &nav, size, &mut changed);
+        changed |= !help && pan.advance(view);
         let mut loading = false;
         if small || help {
             if reset {
@@ -455,7 +465,8 @@ fn interact(
                 }
             }
         } else {
-            if changed || reset {
+            let resized = size != previous_size;
+            if changed || resized || reset {
                 locations = view.tiles(size[0], size[1]);
             }
             let improved = map.tiles.update(&locations);
@@ -463,14 +474,20 @@ fn interact(
             let progress = map.tiles.progress();
             loading = progress.ready + progress.failed < progress.total;
             let status = status(&progress, offline);
-            if changed || improved || renderer_changed || reset {
+            let redraw_map = changed
+                || resized
+                || improved
+                || renderer_changed
+                || reset
+                || previous_route != nav.has_route();
+            if redraw_map {
                 let points = nav
                     .route
                     .as_ref()
                     .map_or(&[][..], |route| route.points.as_slice());
                 map.draw(view, size, &locations, points, nav.pin)?;
             }
-            if changed || improved || renderer_changed || reset || status != previous_status {
+            if redraw_map || panel_changed || status != previous_status {
                 let (lat, lon) = view.coords();
                 let mode = if view.flat { "2D" } else { "3D" };
                 let heading = if label.is_empty() {
@@ -485,29 +502,32 @@ fn interact(
                     view.zoom
                 );
                 let footer = if nav.has_route() {
-                    format!(" {ATTRIBUTION} | OSRM/FOSSGIS | Fix map: osm.org/fixthemap")
+                    "(c) OpenStreetMap contributors | OSRM/FOSSGIS | OpenMapTiles | OpenFreeMap | Fix map: osm.org/fixthemap"
                 } else {
-                    format!(" {ATTRIBUTION}")
+                    ATTRIBUTION
                 };
                 let panel = nav.lines(panel_size[0], panel_size[1]);
                 term.frame(terminal::Frame {
                     size,
                     content,
                     panel: &panel,
-                    cells: &map.cells,
+                    cells: redraw_map.then_some(map.cells.as_slice()),
                     title: &title,
                     detail: &detail,
                     status: &status,
-                    footer: &footer,
+                    footer,
                     pan: map
                         .pan
                         .take()
                         .filter(|_| !reset && !nav.open() && size[0] == width),
                 })?;
                 previous_status = status;
+                previous_size = size;
+                previous_route = nav.has_route();
             }
         }
         changed = false;
+        panel_changed = false;
         reset = false;
 
         let delay = if loading || nav.busy() {
@@ -515,7 +535,7 @@ fn interact(
         } else {
             Duration::from_millis(150)
         };
-        if !event::poll(delay)? {
+        if !event::poll(pan.delay().map_or(delay, |next| delay.min(next)))? {
             continue;
         }
         for _ in 0..32 {
@@ -542,31 +562,43 @@ fn interact(
                                 KeyCode::Char('w' | 'a' | 's' | 'd' | '+' | '-' | '=')
                             )
                         {
-                            changed |= handle(view, key, &mut label, size[1]);
+                            changed |= handle(view, key, &mut label, size[1], &mut pan);
                         } else {
+                            if matches!(update, navigation::Update::Go(_) | navigation::Update::Fit)
+                            {
+                                pan = Pan::default();
+                            }
                             let (next_size, _) = layout(content, nav.open());
-                            changed |= apply_navigation(update, view, &mut label, &nav, next_size);
+                            panel_changed |= apply_navigation(
+                                update,
+                                view,
+                                &mut label,
+                                &nav,
+                                next_size,
+                                &mut changed,
+                            );
                         }
                     } else if !help && !nav.busy() && key.code == KeyCode::Char('/') {
                         nav.search();
-                        changed = true;
+                        panel_changed = true;
                     } else if !help && !nav.busy() && matches!(key.code, KeyCode::Char('r' | 'R')) {
                         let (lat, lon) = view.coords();
                         nav.directions([lat, lon]);
-                        changed = true;
+                        panel_changed = true;
                     } else if matches!(key.code, KeyCode::Char('?') | KeyCode::F(1))
                         || help && key.code == KeyCode::Esc
                     {
                         help = !help;
+                        pan = Pan::default();
                         reset = true;
                     } else if !help && key.code == KeyCode::Char('n') {
                         map.labels = !map.labels;
                         changed = true;
                     } else if !help {
-                        changed |= handle(view, key, &mut label, size[1]);
+                        changed |= handle(view, key, &mut label, size[1], &mut pan);
                     }
                 }
-                Event::Paste(text) if !help => changed |= nav.paste(&text),
+                Event::Paste(text) if !help => panel_changed |= nav.paste(&text),
                 _ => {}
             }
             if !event::poll(Duration::ZERO)? {
@@ -595,17 +627,20 @@ fn apply_navigation(
     label: &mut String,
     nav: &navigation::Navigation,
     size: [u16; 2],
+    changed: &mut bool,
 ) -> bool {
     match update {
         navigation::Update::Nothing => false,
         navigation::Update::Redraw => true,
         navigation::Update::Go(place) => {
+            *changed = true;
             view.center = view::mercator(place.coords[0], place.coords[1]);
             view.zoom = place.zoom;
             *label = navigation::safe_text(&place.title);
             true
         }
         navigation::Update::Fit => {
+            *changed = true;
             if let Some(route) = &nav.route {
                 route_overlay::fit(view, &route.points, size);
                 label.clear();
@@ -642,17 +677,65 @@ fn fit_zoom(zoom: f64, height: u16) -> f64 {
     zoom + (f64::from(height.clamp(18, 38)) / 38.0).log2()
 }
 
-fn handle(view: &mut View, key: KeyEvent, label: &mut String, height: u16) -> bool {
+#[derive(Default)]
+struct Pan {
+    pending: [i16; 2],
+    next: Option<Instant>,
+}
+
+impl Pan {
+    fn push(&mut self, direction: [i16; 2]) {
+        for (distance, delta) in self.pending.iter_mut().zip(direction) {
+            *distance = distance.saturating_add(delta);
+        }
+        self.next = (self.pending != [0; 2]).then(|| self.next.unwrap_or_else(Instant::now));
+    }
+
+    fn delay(&self) -> Option<Duration> {
+        self.next
+            .map(|next| next.saturating_duration_since(Instant::now()))
+    }
+
+    fn advance(&mut self, view: &mut View) -> bool {
+        let now = Instant::now();
+        if !self.next.is_some_and(|next| next <= now) {
+            return false;
+        }
+        let [dx, dy] = std::array::from_fn(|i| {
+            let distance = self.pending[i];
+            let minimum = if i == 0 && distance.unsigned_abs() > 1 {
+                2
+            } else {
+                1
+            };
+            let step =
+                distance.signum() * (distance.unsigned_abs().div_ceil(3) as i16).clamp(minimum, 10);
+            self.pending[i] -= step;
+            step
+        });
+        self.next = (self.pending != [0; 2]).then_some(now + PAN_INTERVAL);
+        view.pan(f32::from(dx), f32::from(dy));
+        true
+    }
+}
+
+fn handle(view: &mut View, key: KeyEvent, label: &mut String, height: u16, pan: &mut Pan) -> bool {
     let step = if key.modifiers.contains(KeyModifiers::SHIFT) {
-        2.0
+        2
     } else {
-        1.0
+        1
     };
+    if let Some(direction) = match key.code {
+        KeyCode::Up | KeyCode::Char('w' | 'W') => Some([0, -3]),
+        KeyCode::Down | KeyCode::Char('s' | 'S') => Some([0, 3]),
+        KeyCode::Left | KeyCode::Char('a' | 'A') => Some([-5, 0]),
+        KeyCode::Right | KeyCode::Char('d' | 'D') => Some([5, 0]),
+        _ => None,
+    } {
+        pan.push(direction.map(|delta| delta * step));
+        return false;
+    }
     match key.code {
-        KeyCode::Up | KeyCode::Char('w' | 'W') => view.pan(0.0, -3.0 * step),
-        KeyCode::Down | KeyCode::Char('s' | 'S') => view.pan(0.0, 3.0 * step),
-        KeyCode::Left | KeyCode::Char('a' | 'A') => view.pan(-5.0 * step, 0.0),
-        KeyCode::Right | KeyCode::Char('d' | 'D') => view.pan(5.0 * step, 0.0),
         KeyCode::Char('j') => view.bearing = (view.bearing - 10.0).rem_euclid(360.0),
         KeyCode::Char('l') => view.bearing = (view.bearing + 10.0).rem_euclid(360.0),
         KeyCode::Char('i') => view.pitch = (view.pitch + 5.0).min(80.0),
@@ -671,6 +754,7 @@ fn handle(view: &mut View, key: KeyEvent, label: &mut String, height: u16) -> bo
         }
         _ => return false,
     }
+    *pan = Pan::default();
     true
 }
 

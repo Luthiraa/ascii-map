@@ -182,12 +182,14 @@ pub fn decode(bytes: &[u8], id: TileId) -> Result<(Vec<Vertex>, Vec<Label>)> {
                                     })
                             })
                         });
+                    // The one-byte raster sample also carries a small building ID.
+                    let group = (feature.id.wrapping_mul(0x9e3779b97f4a7c15) >> 61) as u8;
                     let shape = if hidden || replaced {
-                        Polygon::ground(Surface::Footprint)
+                        Polygon {
+                            group,
+                            ..Polygon::ground(Surface::Footprint)
+                        }
                     } else {
-                        // The raster stores roof identity in the high bits of its one-byte
-                        // surface sample so adjacent buildings can keep a visible seam.
-                        let group = (feature.id.wrapping_mul(0x9e3779b97f4a7c15) >> 61) as u8;
                         Polygon {
                             group,
                             roof: match height {
@@ -437,11 +439,7 @@ fn polygon(mesh: &mut Vec<Vertex>, rings: &[Vec<Point>], shape: Polygon) {
             let offset = face[i] * 2;
             [xy[offset] as f32, xy[offset + 1] as f32, shape.top]
         });
-        let start = mesh.len();
-        triangle(mesh, points, shape.roof);
-        for vertex in &mut mesh[start..] {
-            vertex.material |= u32::from(shape.group) << 5;
-        }
+        triangle_group(mesh, points, shape.roof, shape.group);
     }
     if shape.top > shape.base {
         for ring in rings {
@@ -457,8 +455,8 @@ fn polygon(mesh: &mut Vec<Vertex>, rings: &[Vec<Point>], shape: Polygon) {
                 };
                 let [a0, b0] = [at(a, shape.base), at(b, shape.base)];
                 let [a1, b1] = [at(a, shape.top), at(b, shape.top)];
-                triangle(mesh, [a0, b0, b1], surface);
-                triangle(mesh, [a0, b1, a1], surface);
+                triangle_group(mesh, [a0, b0, b1], surface, shape.group);
+                triangle_group(mesh, [a0, b1, a1], surface, shape.group);
             }
         }
     }
@@ -492,9 +490,13 @@ fn road(mesh: &mut Vec<Vertex>, a: Point, b: Point, width: f32, elevation: f32, 
 }
 
 fn triangle(mesh: &mut Vec<Vertex>, points: [Position; 3], surface: Surface) {
+    triangle_group(mesh, points, surface, 0);
+}
+
+fn triangle_group(mesh: &mut Vec<Vertex>, points: [Position; 3], surface: Surface, group: u8) {
     let vertex = |position| Vertex {
         position,
-        material: surface as u32,
+        material: surface as u32 | (u32::from(group) << 5),
         bias: surface.bias(),
     };
     if points

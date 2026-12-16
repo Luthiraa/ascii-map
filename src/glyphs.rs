@@ -6,29 +6,42 @@ pub struct Cell {
 }
 
 // The palette is shared by both renderers. Each color describes a physical surface.
-pub const PALETTE: [[u8; 3]; 21] = [
-    [19, 26, 34],    // ground
-    [39, 69, 53],    // park
-    [33, 62, 49],    // trees
-    [18, 53, 76],    // water
-    [71, 130, 160],  // stream
-    [83, 103, 100],  // path
-    [123, 141, 150], // street
-    [198, 153, 88],  // arterial
-    [124, 103, 137], // rail
-    [53, 66, 79],    // footprint
-    [56, 68, 83],    // shaded wall
-    [96, 115, 132],  // lit wall
-    [188, 191, 183], // roof
-    [209, 188, 156], // tall roof
-    [227, 234, 223], // silver landmark
-    [133, 157, 173], // shaded landmark
-    [240, 164, 104], // warm landmark
-    [175, 172, 160], // slate roof
-    [200, 207, 202], // pale roof
-    [43, 82, 104],   // water texture
-    [120, 132, 138], // same-height roof seam
+pub const PALETTE: [[u8; 3]; 26] = [
+    [20, 25, 35],    // ground
+    [31, 88, 66],    // park
+    [22, 66, 55],    // trees
+    [23, 73, 119],   // water
+    [69, 157, 216],  // stream
+    [95, 129, 119],  // path
+    [132, 149, 165], // street
+    [233, 186, 110], // arterial
+    [141, 115, 166], // rail
+    [56, 71, 93],    // footprint
+    [45, 58, 80],    // shaded wall
+    [106, 133, 163], // lit wall
+    [217, 218, 208], // roof
+    [233, 213, 187], // tall roof
+    [254, 249, 236], // silver landmark
+    [177, 201, 219], // shaded landmark
+    [255, 150, 88],  // warm landmark
+    [167, 182, 193], // slate roof
+    [227, 231, 224], // pale roof
+    [35, 96, 148],   // water texture
+    [104, 125, 144], // same-height roof seam
+    [77, 98, 123],   // adjacent footprints
+    [34, 93, 72],    // tree crowns
+    [66, 86, 112],   // windows in shade
+    [81, 106, 135],  // windows on lit walls
+    [26, 40, 59],    // facade seam
 ];
+
+const WATER_TEXTURE: u8 = 19;
+const ROOF_SEAM: u8 = 20;
+const FOOTPRINT_SEAM: u8 = 21;
+const CANOPY: u8 = 22;
+const DARK_WINDOWS: u8 = 23;
+const LIGHT_WINDOWS: u8 = 24;
+const FACADE_SEAM: u8 = 25;
 
 const PLAIN: [char; 19] = [
     ' ', '.', ':', '~', '~', '.', '-', '=', '+', '#', '.', ':', '#', '@', '#', ':', '@', '*', '%',
@@ -59,8 +72,9 @@ impl Surface {
             usize::from(dx.unsigned_abs()),
             usize::from(dy.unsigned_abs()),
         ];
+        let seams = color && !ascii;
         if shift.is_some() {
-            // Match the phase of the sparse water and park texture to the translated map.
+            // Keep surface textures aligned with the translated map.
             const PERIOD: i32 = 4 * 11 * 17 * 19;
             self.phase = [
                 (self.phase[0] as i32 - i32::from(dx)).rem_euclid(PERIOD) as usize,
@@ -82,15 +96,19 @@ impl Surface {
             }
         }
         for (y, cells) in self.cells.chunks_exact_mut(width).enumerate() {
-            let exposed_y = dy > 0 && y < sy || dy < 0 && y >= height - sy;
+            // Seams use the samples above and to the left. Rebuild the retained
+            // cells whose neighbor was added or removed by the pan as well.
+            let exposed_y = dy > 0 && y < sy + usize::from(seams)
+                || dy < 0 && (y >= height - sy || seams && y == 0);
             let cols = if shift.is_none() || exposed_y {
                 0..width
             } else if dx < 0 {
                 width - sx..width
             } else {
-                0..sx
+                0..sx + usize::from(seams && dx > 0)
             };
-            if cols.is_empty() {
+            let left_edge = seams && dx < 0 && cols.start > 0;
+            if cols.is_empty() && !left_edge {
                 continue;
             }
             let start = y * stride * 4;
@@ -98,7 +116,7 @@ impl Surface {
             let row1 = &samples[start + stride..start + stride * 2];
             let row2 = &samples[start + stride * 2..start + stride * 3];
             let row3 = &samples[start + stride * 3..start + stride * 4];
-            for x in cols {
+            for x in left_edge.then_some(0).into_iter().chain(cols) {
                 let col = x * 2;
                 let dots = [
                     row0[col],
@@ -110,7 +128,32 @@ impl Surface {
                     row3[col],
                     row3[col + 1],
                 ];
-                cells[x] = resolve(dots, x + self.phase[0], y + self.phase[1], ascii, color);
+                let mut cell = resolve(dots, x + self.phase[0], y + self.phase[1], ascii, color);
+                if seams
+                    && ((cell.fg == cell.bg && is_building(cell.bg))
+                        || matches!(cell.fg, DARK_WINDOWS | LIGHT_WINDOWS))
+                {
+                    let mut mask = 0_u8;
+                    if x > 0 {
+                        for (i, row) in [row0, row1, row2, row3].into_iter().enumerate() {
+                            if building_edge(row[col], row[col - 1]) {
+                                mask |= 1 << (i * 2);
+                            }
+                        }
+                    }
+                    if y > 0 {
+                        let above = start - stride + col;
+                        for i in 0..2 {
+                            if building_edge(row0[col + i], samples[above + i]) {
+                                mask |= 1 << i;
+                            }
+                        }
+                    }
+                    if mask.count_ones() >= 2 {
+                        cell = seam_cell(mask, cell.bg);
+                    }
+                }
+                cells[x] = cell;
             }
         }
         &self.cells
@@ -118,19 +161,18 @@ impl Surface {
 }
 
 fn resolve(raw: [u8; 8], x: usize, y: usize, ascii: bool, color: bool) -> Cell {
+    if u64::from_ne_bytes(raw) == u64::from_ne_bytes([raw[0]; 8]) {
+        return solid(raw[0] & 31, x, y, ascii, color);
+    }
     let samples = raw.map(|sample| sample & 31);
     let first = samples[0];
     if samples.iter().all(|&material| material == first) {
         if color
             && !ascii
-            && matches!(first, 9 | 12 | 13 | 17 | 18)
-            && let Some(mask) = roof_seam(raw)
+            && is_building(first)
+            && let Some(mask) = building_seam(raw)
         {
-            return Cell {
-                symbol: mosaic(mask),
-                fg: 20,
-                bg: first,
-            };
+            return seam_cell(mask, first);
         }
         return solid(first, x, y, ascii, color);
     }
@@ -142,6 +184,17 @@ fn resolve(raw: [u8; 8], x: usize, y: usize, ascii: bool, color: bool) -> Cell {
         present |= 1 << material;
     }
 
+    if present & LANDMARK_BITS != 0 {
+        return landmark_edge(&footprints, present, ascii, color);
+    }
+    if color
+        && !ascii
+        && samples.iter().all(|&material| is_roof(material))
+        && let Some(mask) = building_seam(raw)
+    {
+        return seam_cell(mask, first);
+    }
+
     let urban = present >> 9 != 0;
     let mut strongest = [0; 2];
     let mut scores = [0; 2];
@@ -151,7 +204,6 @@ fn resolve(raw: [u8; 8], x: usize, y: usize, ascii: bool, color: bool) -> Cell {
         remaining &= remaining - 1;
         let coverage = footprints[material].count_ones();
         let priority = match material {
-            14..=16 => 18,
             4..=8 if !urban => 8,
             6..=8 if coverage >= 2 => 2,
             _ => 0,
@@ -184,9 +236,15 @@ fn resolve(raw: [u8; 8], x: usize, y: usize, ascii: bool, color: bool) -> Cell {
         };
     }
 
-    // A terminal cell can show two colors. Keep nearby facets of the same
-    // surface together when several materials meet in that cell.
-    if family(fg) != family(bg) {
+    // A terminal cell can show two colors. Assign the unrepresented samples to
+    // the closer surface so a third color doesn't always erode the foreground.
+    if urban && present.count_ones() > 2 {
+        for (i, material) in samples.into_iter().enumerate() {
+            if material != fg && material != bg && closer_to(material, fg, bg) {
+                mask |= 1 << i;
+            }
+        }
+    } else if family(fg) != family(bg) {
         for (i, material) in samples.into_iter().enumerate() {
             if family(fg) == family(material) {
                 mask |= 1 << i;
@@ -199,15 +257,13 @@ fn resolve(raw: [u8; 8], x: usize, y: usize, ascii: bool, color: bool) -> Cell {
     } else {
         (mask, fg, bg)
     };
-    if matches!(fg, 4..=8 | 14..=16) && mask.count_ones() <= 3 {
-        return Cell {
-            symbol: mosaic(mask),
-            fg,
-            bg,
-        };
-    }
     let fill = BLOCK_FIT[usize::from(mask)];
-    if fill == 0 && mask != 0 && matches!(fg, 9..=18) {
+    let thin_feature = matches!(fg, 4..=8) && mask.count_ones() <= 3;
+    let fg_building = (9..=18).contains(&fg);
+    let bg_building = (9..=18).contains(&bg);
+    let lost_corner = (fg_building || bg_building) && fill == 0;
+    let stepped_outline = fg_building != bg_building && (fill ^ mask).count_ones() > 1;
+    if thin_feature || lost_corner || stepped_outline {
         return Cell {
             symbol: mosaic(mask),
             fg,
@@ -226,6 +282,113 @@ fn resolve(raw: [u8; 8], x: usize, y: usize, ascii: bool, color: bool) -> Cell {
         fg,
         bg,
     }
+}
+
+const LANDMARK_BITS: u32 = 0b111 << 14;
+
+pub fn is_landmark(material: u8) -> bool {
+    matches!(material, 14..=16)
+}
+
+fn landmark_edge(footprints: &[u8; PLAIN.len()], present: u32, ascii: bool, color: bool) -> Cell {
+    let outline = footprints[14] | footprints[15] | footprints[16];
+    let fg = [14, 15, 16]
+        .into_iter()
+        .max_by_key(|&tone| (footprints[tone].count_ones(), tone != 15))
+        .unwrap();
+    if !color || ascii {
+        let symbol = if ascii {
+            ascii_edge(outline, fg as u8)
+        } else {
+            mosaic(outline)
+        };
+        return Cell {
+            symbol,
+            fg: fg as u8,
+            bg: 0,
+        };
+    }
+    let mut background = present & !LANDMARK_BITS;
+    if background == 0 {
+        // Keep the actual contour between light and shade inside the tower.
+        background = present & !(1 << fg);
+    }
+    let mut bg = 0;
+    let mut coverage = 0;
+    while background != 0 {
+        let material = background.trailing_zeros() as usize;
+        background &= background - 1;
+        let count = footprints[material].count_ones();
+        if count > coverage {
+            bg = material;
+            coverage = count;
+        }
+    }
+    if outline != u8::MAX && fg == 14 && matches!(bg, 12 | 13 | 17 | 18) {
+        // Leave a shaded rim where a silver tower overlaps a pale roof.
+        bg = usize::from(ROOF_SEAM);
+    }
+    let mask = if outline == u8::MAX {
+        footprints[fg]
+    } else {
+        outline
+    };
+    let (mask, fg, bg) = if mask.count_ones() > 4 {
+        (!mask, bg, fg)
+    } else {
+        (mask, fg, bg)
+    };
+    Cell {
+        symbol: mosaic(mask),
+        fg: fg as u8,
+        bg: bg as u8,
+    }
+}
+
+fn is_roof(material: u8) -> bool {
+    matches!(material, 9 | 12 | 13 | 17 | 18)
+}
+
+fn is_building(material: u8) -> bool {
+    matches!(material, 9..=13 | 17 | 18)
+}
+
+fn building_edge(a: u8, b: u8) -> bool {
+    let [first, second] = [a & 31, b & 31];
+    a >> 5 != b >> 5 && (first == second || is_roof(first) && is_roof(second))
+}
+
+fn seam_cell(mask: u8, material: u8) -> Cell {
+    let seam = match material {
+        9 => FOOTPRINT_SEAM,
+        10 | 11 => FACADE_SEAM,
+        _ => ROOF_SEAM,
+    };
+    if mask == 0x03 {
+        return Cell {
+            symbol: '▆',
+            fg: material,
+            bg: seam,
+        };
+    }
+    Cell {
+        symbol: mosaic(mask),
+        fg: seam,
+        bg: material,
+    }
+}
+
+fn closer_to(material: u8, foreground: u8, background: u8) -> bool {
+    let distance = |candidate: u8| {
+        let [r, g, b] = PALETTE[usize::from(material)];
+        let [cr, cg, cb] = PALETTE[usize::from(candidate)];
+        let square = |a, b| (i32::from(a) - i32::from(b)).pow(2);
+        (
+            family(material) != family(candidate),
+            square(r, cr) + square(g, cg) + square(b, cb),
+        )
+    };
+    distance(foreground) < distance(background)
 }
 
 const fn family(material: u8) -> u8 {
@@ -269,7 +432,7 @@ const BLOCK_FIT: [u8; 256] = {
     fits
 };
 
-fn roof_seam(samples: [u8; 8]) -> Option<u8> {
+fn building_seam(samples: [u8; 8]) -> Option<u8> {
     let mut seam = 0_u8;
     for (i, j) in [
         (0, 1),
@@ -283,9 +446,8 @@ fn roof_seam(samples: [u8; 8]) -> Option<u8> {
         (4, 6),
         (5, 7),
     ] {
-        let [a, b] = [samples[i] >> 5, samples[j] >> 5];
-        if a != b {
-            seam |= 1 << if a > b { i } else { j };
+        if building_edge(samples[i], samples[j]) {
+            seam |= 1 << j;
         }
     }
     (2..=4).contains(&seam.count_ones()).then_some(seam)
@@ -305,7 +467,10 @@ fn solid(material: u8, x: usize, y: usize, ascii: bool, color: bool) -> Cell {
         };
     }
     let pattern = match material {
-        3 if (x + y * 5).is_multiple_of(17) => Some(('⠒', 19)),
+        3 if (x + y * 5).is_multiple_of(17) => Some(('⠒', WATER_TEXTURE)),
+        2 if color && (x + 3 * y).is_multiple_of(11) => Some(('⠴', CANOPY)),
+        10 if color && (x + (y >> 1)) & 3 == 0 && y & 1 == 0 => Some(('⠒', DARK_WINDOWS)),
+        11 if color && (x + (y >> 1)) & 3 == 0 && y & 1 == 0 => Some(('⠒', LIGHT_WINDOWS)),
         _ => None,
     };
     if color {
@@ -453,11 +618,38 @@ mod tests {
             cell,
             Cell {
                 symbol: '▐',
-                fg: 20,
+                fg: ROOF_SEAM,
                 bg: 12
             }
         );
         assert_eq!(resolve([west; 8], 0, 0, false, true).symbol, ' ');
+    }
+
+    #[test]
+    fn roof_seams_follow_cell_boundaries_and_update_when_panning() {
+        let left = 12 | (5 << 5);
+        let right = 12 | (2 << 5);
+        let source = [left, left, right, right].repeat(8);
+        let mut surface = Surface::default();
+        let cells = surface.compose(&source, [2, 2], false, true, None);
+        assert_eq!(cells[0].symbol, ' ');
+        assert_eq!(cells[1], seam_cell(0x55, 12));
+
+        let cells = surface.compose(&[right; 32], [2, 2], false, true, Some([-1, 0]));
+        assert!(cells.iter().all(|cell| cell.symbol == ' '));
+
+        let cells = surface.compose(&source, [2, 2], false, true, Some([1, 0]));
+        assert_eq!(cells[1], seam_cell(0x55, 12));
+
+        let stacked = [[left; 16], [right; 16]].concat();
+        let cells = surface.compose(&stacked, [2, 2], false, true, None);
+        assert_eq!(cells[2], seam_cell(0x03, 12));
+
+        let cells = surface.compose(&[right; 32], [2, 2], false, true, Some([0, -1]));
+        assert!(cells.iter().all(|cell| cell.symbol == ' '));
+
+        let cells = surface.compose(&stacked, [2, 2], false, true, Some([0, 1]));
+        assert_eq!(cells[2], seam_cell(0x03, 12));
     }
 
     #[test]
@@ -478,5 +670,13 @@ mod tests {
         let cell = resolve([0, 0, 0, 6, 0, 0, 0, 0], 0, 0, false, true);
         assert_eq!(cell.symbol, '⠐');
         assert_eq!(cell.fg, 6);
+    }
+
+    #[test]
+    fn a_thin_landmark_keeps_both_tones_visible_as_one_outline() {
+        let cell = resolve([12, 16, 3, 15, 12, 12, 12, 12], 0, 0, false, true);
+        assert_eq!(cell.symbol, mosaic(0b1010));
+        assert_eq!(cell.fg, 16);
+        assert_eq!(cell.bg, 12);
     }
 }

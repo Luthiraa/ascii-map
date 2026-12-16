@@ -64,7 +64,8 @@ pub struct Services {
     geocoder: String,
     router: String,
     cache: HashMap<String, Vec<Place>>,
-    last_request: Option<Instant>,
+    last_search: Option<Instant>,
+    last_route: Option<Instant>,
 }
 
 impl Services {
@@ -95,19 +96,12 @@ impl Services {
             router: env::var("ASCII_MAP_ROUTER")
                 .unwrap_or_else(|_| "https://routing.openstreetmap.de".into()),
             cache: HashMap::new(),
-            last_request: None,
+            last_search: None,
+            last_route: None,
         }
     }
 
-    fn get<T: serde::de::DeserializeOwned>(
-        &mut self,
-        url: &str,
-        query: &[(&str, &str)],
-    ) -> Result<T> {
-        if let Some(last) = self.last_request {
-            thread::sleep(Duration::from_secs(1).saturating_sub(last.elapsed()));
-        }
-        self.last_request = Some(Instant::now());
+    fn get<T: serde::de::DeserializeOwned>(&self, url: &str, query: &[(&str, &str)]) -> Result<T> {
         let mut request = self.agent.get(url);
         for &(name, value) in query {
             request = request.query(name, value);
@@ -140,6 +134,7 @@ impl Services {
             return Ok(results.clone());
         }
         let url = format!("{}/api/", self.geocoder.trim_end_matches('/'));
+        self.last_search = Some(wait_for_service(self.last_search));
         let data: Photon = self.get(&url, &[("q", query), ("limit", "6"), ("lang", "en")])?;
         let mut results = Vec::new();
         for feature in data.features {
@@ -190,6 +185,7 @@ impl Services {
             self.router.trim_end_matches('/'),
             mode.profile()
         );
+        self.last_route = Some(wait_for_service(self.last_route));
         let data: Osrm = self.get(
             &url,
             &[
@@ -228,6 +224,13 @@ impl Services {
             steps,
         })
     }
+}
+
+fn wait_for_service(last: Option<Instant>) -> Instant {
+    if let Some(last) = last {
+        thread::sleep(Duration::from_secs(1).saturating_sub(last.elapsed()));
+    }
+    Instant::now()
 }
 
 pub fn coordinates(query: &str) -> Option<[f64; 2]> {

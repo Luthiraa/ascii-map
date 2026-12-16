@@ -1,8 +1,9 @@
 use std::io::{self, BufWriter, Write};
 
 use crate::{
-    ansi::{Ansi, native},
+    ansi::{Ansi, native, outside_map},
     glyphs::{Cell, PALETTE},
+    navigation::{LineStyle, PanelLine},
 };
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
@@ -24,10 +25,10 @@ use ratatui_core::{
 };
 
 pub const CHROME_ROWS: u16 = 3;
-const BAR: Color = Color::Rgb(24, 33, 45);
-const SUBTLE: Color = Color::Rgb(151, 175, 194);
-const TITLE: Color = Color::Rgb(137, 229, 211);
-const PAPER: Color = Color::Rgb(237, 240, 233);
+const BAR: Color = Color::Rgb(29, 37, 51);
+const SUBTLE: Color = Color::Rgb(157, 173, 193);
+const TITLE: Color = Color::Rgb(160, 210, 255);
+const PAPER: Color = Color::Rgb(241, 245, 249);
 const CHROME: Style = Style::new().fg(SUBTLE).bg(BAR);
 pub const LABEL_FG: u8 = PALETTE.len() as u8;
 pub const LABEL_ROAD: u8 = LABEL_FG + 1;
@@ -38,10 +39,10 @@ pub const ROUTE_FG: u8 = LABEL_FG + 4;
 fn rgb(index: u8) -> Color {
     match index {
         LABEL_FG => PAPER,
-        LABEL_ROAD => Color::Rgb(225, 218, 199),
-        LABEL_WATER => Color::Rgb(146, 204, 232),
-        LABEL_AREA => Color::Rgb(151, 209, 165),
-        ROUTE_FG => Color::Rgb(91, 245, 221),
+        LABEL_ROAD => Color::Rgb(231, 227, 217),
+        LABEL_WATER => Color::Rgb(139, 211, 255),
+        LABEL_AREA => Color::Rgb(147, 223, 174),
+        ROUTE_FG => Color::Rgb(103, 186, 255),
         _ => {
             let [r, g, b] = PALETTE[usize::from(index)];
             Color::Rgb(r, g, b)
@@ -89,8 +90,8 @@ pub struct Terminal {
 pub struct Frame<'a> {
     pub size: [u16; 2],
     pub content: [u16; 2],
-    pub panel: &'a [String],
-    pub cells: &'a [Cell],
+    pub panel: &'a [PanelLine],
+    pub cells: Option<&'a [Cell]>,
     pub title: &'a str,
     pub detail: &'a str,
     pub status: &'a str,
@@ -132,74 +133,55 @@ impl Terminal {
         let [total_width, total_height] = model.content;
         let area = Rect::new(0, 0, total_width, total_height + CHROME_ROWS);
         let pan = model.pan.map(|delta| (map_area, delta));
-        self.draw(area, pan, |buffer| {
-            let chrome = if color { CHROME } else { Style::default() };
-            Line::from(vec![
-                Span::styled(
-                    model.title,
-                    if color {
-                        chrome.fg(TITLE).add_modifier(Modifier::BOLD)
-                    } else {
-                        chrome
-                    },
-                ),
-                Span::raw(model.detail),
-            ])
-            .style(chrome)
-            .render(Rect::new(0, 0, total_width, 1), buffer);
-            Canvas {
-                width,
-                cells: model.cells,
-                color,
-            }
-            .render(map_area, buffer);
-            if !model.panel.is_empty() {
-                let panel = if width < total_width {
-                    Rect::new(width, 1, total_width - width, height)
-                } else {
-                    Rect::new(0, height + 1, width, total_height - height)
-                };
-                let panel_style = if color {
-                    Style::new().fg(PAPER).bg(Color::Rgb(24, 35, 46))
-                } else {
-                    Style::default()
-                };
-                buffer.set_style(panel, panel_style);
-                for (row, text) in model
-                    .panel
-                    .iter()
-                    .take(usize::from(panel.height))
-                    .enumerate()
-                {
-                    let style = if color && (row == 0 || text.starts_with('>')) {
-                        panel_style.fg(TITLE).add_modifier(Modifier::BOLD)
-                    } else {
-                        panel_style
-                    };
-                    Line::raw(text.as_str()).style(style).render(
-                        Rect::new(
-                            panel.x + 1,
-                            panel.y + row as u16,
-                            panel.width.saturating_sub(2),
-                            1,
-                        ),
-                        buffer,
-                    );
+        self.draw(
+            area,
+            pan,
+            model.cells.is_none().then_some(map_area),
+            |buffer| {
+                let chrome = if color { CHROME } else { Style::default() };
+                Line::from(vec![
+                    Span::styled(
+                        model.title,
+                        if color {
+                            chrome.fg(TITLE).add_modifier(Modifier::BOLD)
+                        } else {
+                            chrome
+                        },
+                    ),
+                    Span::raw(model.detail),
+                ])
+                .style(chrome)
+                .render(Rect::new(0, 0, total_width, 1), buffer);
+                if let Some(cells) = model.cells {
+                    Canvas {
+                        width,
+                        cells,
+                        color,
+                    }
+                    .render(map_area, buffer);
                 }
-            }
-            Line::raw(model.status)
-                .style(chrome)
-                .render(Rect::new(0, total_height + 1, total_width, 1), buffer);
-            Line::raw(model.footer)
-                .style(chrome)
-                .render(Rect::new(0, total_height + 2, total_width, 1), buffer);
-        })
+                if !model.panel.is_empty() {
+                    let panel = if width < total_width {
+                        Rect::new(width, 1, total_width - width, height)
+                    } else {
+                        Rect::new(0, height + 1, width, total_height - height)
+                    };
+                    draw_panel(buffer, panel, model.panel, color);
+                }
+                Line::raw(model.status)
+                    .style(chrome)
+                    .render(Rect::new(0, total_height + 1, total_width, 1), buffer);
+                Line::raw(model.footer)
+                    .style(chrome)
+                    .render(Rect::new(0, total_height + 2, total_width, 1), buffer);
+            },
+        )
     }
 
     pub fn message(&mut self, size: [u16; 2], lines: &[&str]) -> io::Result<()> {
         let color = self.color;
         let area = Rect::new(0, 0, size[0], size[1]);
-        self.draw(area, None, |buffer| {
+        self.draw(area, None, None, |buffer| {
             let style = if color { CHROME } else { Style::default() };
             for (row, text) in lines.iter().take(usize::from(size[1])).enumerate() {
                 Line::raw(*text)
@@ -213,10 +195,11 @@ impl Terminal {
         &mut self,
         area: Rect,
         pan: Option<(Rect, [i16; 2])>,
+        retained: Option<Rect>,
         render: impl FnOnce(&mut Buffer),
     ) -> io::Result<()> {
         queue!(self.ansi.writer(), BeginSynchronizedUpdate)?;
-        let result = self.draw_inner(area, pan, render);
+        let result = self.draw_inner(area, pan, retained, render);
         let finish = execute!(self.ansi.writer(), EndSynchronizedUpdate);
         result.and(finish)
     }
@@ -225,6 +208,7 @@ impl Terminal {
         &mut self,
         area: Rect,
         pan: Option<(Rect, [i16; 2])>,
+        retained: Option<Rect>,
         render: impl FnOnce(&mut Buffer),
     ) -> io::Result<()> {
         if self.previous.area != area {
@@ -240,11 +224,61 @@ impl Terminal {
         } else if let Some((map, delta)) = pan {
             self.ansi.shift(&mut self.previous, map, delta)?;
         }
-        self.next.reset();
+        if let Some(map) = retained {
+            for range in outside_map(area, map) {
+                self.next.content[range].fill(ratatui_core::buffer::Cell::EMPTY);
+            }
+        } else {
+            self.next.reset();
+        }
         render(&mut self.next);
-        self.ansi.draw(&self.previous, &self.next)?;
-        std::mem::swap(&mut self.previous, &mut self.next);
+        self.ansi.draw(&self.previous, &self.next, retained)?;
+        if let Some(map) = retained {
+            for range in outside_map(area, map) {
+                self.previous.content[range.clone()].swap_with_slice(&mut self.next.content[range]);
+            }
+        } else {
+            std::mem::swap(&mut self.previous, &mut self.next);
+        }
         Ok(())
+    }
+}
+
+fn draw_panel(buffer: &mut Buffer, area: Rect, lines: &[PanelLine], color: bool) {
+    let base = Style::new().fg(PAPER).bg(Color::Rgb(23, 30, 43));
+    if color {
+        buffer.set_style(area, base);
+        buffer.set_style(Rect::new(area.x, area.y, 1, area.height), CHROME);
+    }
+    for line in lines {
+        let y = area.y + line.row;
+        let style = if color {
+            match line.style {
+                LineStyle::Title => base.fg(TITLE).add_modifier(Modifier::BOLD),
+                LineStyle::InputRow => base.bg(BAR),
+                LineStyle::Focus => base.fg(TITLE).bg(Color::Rgb(37, 55, 78)),
+                LineStyle::Selected => base.fg(TITLE).bg(Color::Rgb(32, 46, 66)),
+                LineStyle::Text => base,
+                LineStyle::Muted => base.fg(SUBTLE),
+                LineStyle::Status => base.fg(Color::Rgb(244, 195, 139)),
+                LineStyle::Hint => CHROME,
+            }
+        } else if matches!(
+            line.style,
+            LineStyle::Title | LineStyle::Focus | LineStyle::Selected
+        ) {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        buffer.set_style(
+            Rect::new(area.x + 1, y, area.width.saturating_sub(1), 1),
+            style,
+        );
+        Line::raw(line.text.as_str()).render(
+            Rect::new(area.x + 2, y, area.width.saturating_sub(3), 1),
+            buffer,
+        );
     }
 }
 

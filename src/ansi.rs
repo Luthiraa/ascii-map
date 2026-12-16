@@ -1,4 +1,7 @@
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    ops::Range,
+};
 
 use crossterm::{
     cursor::{MoveRight, MoveTo},
@@ -79,22 +82,86 @@ impl<W: Write> Ansi<W> {
         Ok(())
     }
 
-    pub fn draw(&mut self, previous: &Buffer, next: &Buffer) -> io::Result<()> {
+    pub fn draw(
+        &mut self,
+        previous: &Buffer,
+        next: &Buffer,
+        retained: Option<Rect>,
+    ) -> io::Result<()> {
+        let area = next.area;
+        if area.width == 0 {
+            return Ok(());
+        }
+        if let Some(map) = retained {
+            // Side panels and the footer contain only single-column glyphs.
+            let cells = outside_map(area, map).flatten().filter_map(|index| {
+                let cell = &next.content[index];
+                let width = usize::from(area.width);
+                differs(&previous.content[index], cell)
+                    .then(|| ((index % width) as u16, (index / width) as u16, cell))
+            });
+            return self.write_diff(cells);
+        }
+        // All map glyphs and UI characters occupy one terminal column.
+        let width = usize::from(area.width);
+        let cells = previous
+            .content
+            .chunks_exact(width)
+            .zip(next.content.chunks_exact(width))
+            .enumerate()
+            .flat_map(|(y, (before, after))| {
+                before
+                    .iter()
+                    .zip(after)
+                    .enumerate()
+                    .filter_map(move |(x, (old, cell))| {
+                        differs(old, cell).then_some((x as u16, y as u16, cell))
+                    })
+            });
+        self.write_diff(cells)
+    }
+
+    fn write_diff<'a>(
+        &mut self,
+        cells: impl Iterator<Item = (u16, u16, &'a Cell)>,
+    ) -> io::Result<()> {
         if self.direct {
-            return encode_diff(&mut self.writer, previous, next);
+            return encode_diff(&mut self.writer, cells);
         }
         self.output.clear();
-        encode_diff(&mut self.output, previous, next)?;
+        encode_diff(&mut self.output, cells)?;
         self.writer.write_all(&self.output)
     }
 }
 
-fn encode_diff(out: &mut impl Write, previous: &Buffer, next: &Buffer) -> io::Result<()> {
+fn differs(before: &Cell, after: &Cell) -> bool {
+    before != after && (before.bg != after.bg || before.symbol() != " " || after.symbol() != " ")
+}
+
+pub fn outside_map(area: Rect, map: Rect) -> impl Iterator<Item = Range<usize>> {
+    let width = usize::from(area.width);
+    let top = usize::from(map.top());
+    let bottom = usize::from(map.bottom());
+    // Merge the full-width rows above and below the map into two ranges.
+    let side = (top..bottom)
+        .filter(move |_| map.width < area.width)
+        .map(move |y| y * width + usize::from(map.right())..(y + 1) * width);
+    std::iter::once(0..top * width)
+        .chain(side)
+        .chain(std::iter::once(
+            bottom * width..usize::from(area.height) * width,
+        ))
+}
+
+fn encode_diff<'a>(
+    out: &mut impl Write,
+    cells: impl Iterator<Item = (u16, u16, &'a Cell)>,
+) -> io::Result<()> {
     let mut fg = Color::Reset;
     let mut bg = Color::Reset;
     let mut bold = false;
     let mut cursor: Option<(u16, u16)> = None;
-    for (x, y, cell) in previous.diff_iter(next) {
+    for (x, y, cell) in cells {
         match cursor {
             Some(pos) if pos == (x, y) => {}
             Some((px, py)) if y == py && x > px && x - px <= 9 => queue!(out, MoveRight(x - px))?,

@@ -1,7 +1,7 @@
 use std::f32::consts::{SQRT_2, TAU};
 
 use crate::{
-    glyphs::Cell,
+    glyphs::{Cell, is_landmark},
     mesh::Vertex,
     spatial::Geometry,
     terminal::{LABEL_FG, ROUTE_FG},
@@ -205,9 +205,9 @@ pub fn append_models(geometry: &mut Geometry, origin: [i32; 2], zoom: u8) {
                         (210.0, 6.0),
                         (276.0, 3.4),
                     ],
-                    [57.0, 115.0, 276.0],
+                    &[(57.0, 1.35), (115.0, 1.3), (276.0, 1.2)],
                     330.0,
-                    16,
+                    false,
                 );
             }
             Tower::Tokyo => {
@@ -220,9 +220,9 @@ pub fn append_models(geometry: &mut Geometry, origin: [i32; 2], zoom: u8) {
                         (150.0, 6.5),
                         (250.0, 3.5),
                     ],
-                    [150.0, 150.0, 250.0],
+                    &[(150.0, 1.75), (250.0, 1.65)],
                     333.0,
-                    16,
+                    true,
                 );
             }
         };
@@ -279,9 +279,9 @@ pub fn labels(
                     .any(|&[other_row, lo, hi]| row == other_row && left <= hi && left + len >= lo)
                 && {
                     let start = row as usize * width + left as usize;
-                    !cells[start..start + len as usize]
-                        .iter()
-                        .any(|cell| cell.fg == ROUTE_FG)
+                    !cells[start..start + len as usize].iter().any(|cell| {
+                        cell.fg == ROUTE_FG || is_landmark(cell.fg) || is_landmark(cell.bg)
+                    })
                 }
         }) else {
             continue;
@@ -331,44 +331,48 @@ fn shaft(mesh: &mut Vec<Vertex>, profile: &[(f32, f32)], sides: usize, light: u3
 fn lattice(
     mesh: &mut Vec<Vertex>,
     levels: &[(f32, f32)],
-    decks: [f32; 3],
+    decks: &[(f32, f32)],
     tip: f32,
-    material: u32,
+    tokyo: bool,
 ) {
     let point = |corner: usize, (z, radius): (f32, f32)| {
         let angle = (corner as f32 * 0.25 + 0.125) * TAU;
         let (sin, cos) = angle.sin_cos();
         [radius * cos * SQRT_2, radius * sin * SQRT_2, z]
     };
-    for pair in levels.windows(2) {
+    for (tier, pair) in levels.windows(2).enumerate() {
+        let material = if tokyo && tier % 2 == 1 { 14 } else { 16 };
         for i in 0..4 {
             let a = point(i, pair[0]);
             let b = point((i + 1) % 4, pair[0]);
             let c = point(i, pair[1]);
             let d = point((i + 1) % 4, pair[1]);
-            beam(mesh, a, c, 3.0, material);
-            beam(mesh, c, d, 1.8, material);
+            beam(mesh, a, c, 3.5, material);
+            beam(mesh, c, d, 2.2, material);
             if pair[0].0 > 0.0 {
                 beam(mesh, a, d, 1.15, 15);
                 beam(mesh, b, c, 1.15, 15);
             }
         }
     }
-    for (z, r) in levels.iter().copied().filter(|(z, _)| decks.contains(z)) {
-        shaft(
-            mesh,
-            &[(z - 3.5, r * 1.4), (z + 2.0, r * 1.4)],
-            8,
-            material,
-            15,
-        );
+    for &(z, flare) in decks {
+        if let Some(&(_, radius)) = levels.iter().find(|&&(height, _)| height == z) {
+            let r = radius * flare;
+            shaft(
+                mesh,
+                &[(z - 4.0, r * 0.86), (z - 2.0, r), (z + 3.0, r)],
+                8,
+                if tokyo { 14 } else { 16 },
+                15,
+            );
+        }
     }
     let (top, radius) = *levels.last().unwrap();
     shaft(
         mesh,
         &[(top, radius), (top + 12.0, 1.5), (tip, 0.65)],
         6,
-        material,
+        16,
         15,
     );
 }

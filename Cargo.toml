@@ -1,6 +1,6 @@
 [package]
 name = "ascii-map"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 description = "An OpenStreetMap city explorer rendered in terminal ASCII"
 license = "ISC"
