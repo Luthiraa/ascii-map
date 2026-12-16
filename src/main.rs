@@ -37,8 +37,8 @@ const PAN_INTERVAL: Duration = Duration::from_millis(16);
 #[command(version, about)]
 struct Args {
     /// Start at a downtown city preset
-    #[arg(long, value_enum, default_value = "toronto")]
-    city: City,
+    #[arg(long, value_enum)]
+    city: Option<City>,
     /// Search for an address or place at startup
     #[arg(long, conflicts_with_all = ["lat", "lon"])]
     address: Option<String>,
@@ -177,7 +177,15 @@ fn main() -> Result<()> {
     } else {
         args.snapshot.unwrap_or([100, 35])[1]
     };
-    let (name, mut lat, mut lon, mut zoom) = args.city.data();
+    let coordinate_zoom = if args.lat.is_some() || args.lon.is_some() {
+        14.7
+    } else {
+        0.0
+    };
+    let (name, mut lat, mut lon, mut zoom) =
+        args.city
+            .map(City::data)
+            .unwrap_or(("", 0.0, 0.0, coordinate_zoom));
     let place = match &args.address {
         Some(address) if args.offline => {
             let coords = directions::coordinates(address)
@@ -205,7 +213,8 @@ fn main() -> Result<()> {
     let mut view = View::new(
         args.lat.unwrap_or(lat),
         args.lon.unwrap_or(lon),
-        args.zoom.unwrap_or_else(|| fit_zoom(zoom, map_height)),
+        args.zoom
+            .unwrap_or_else(|| fit_zoom(zoom, map_height).max(0.0)),
         args.flat,
     );
     if let Some(bearing) = args.bearing {

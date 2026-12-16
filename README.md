@@ -14,11 +14,11 @@
 
 ```sh
 npm install -g ascii-map-cli@latest
-ascii-map --city toronto
-ascii-map --city tokyo --flat
+ascii-map
 ```
 
 <samp>requires node.js 18+. supports macos, windows, and linux (glibc 2.35+) on x64 and arm64.</samp>
+<samp>use <code>--city</code> or <code>--address</code> to start at a specific place.</samp>
 
 ## <samp>controls</samp>
 
@@ -36,7 +36,7 @@ ascii-map --city tokyo --flat
 ## <samp>build from source</samp>
 
 ```sh
-cargo run --release --locked -- --city toronto
+cargo run --release --locked
 ```
 
 <samp>requires stable rust and a native c toolchain. add <code>--no-default-features</code> before <code>--</code> for a cpu-only build.</samp>
