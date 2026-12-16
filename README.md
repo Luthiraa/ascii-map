@@ -1,10 +1,16 @@
-# ascii-map
+<h1 align="center"><samp>ascii-map</samp></h1>
 
-Explore real cities in your terminal. Orbit 3D buildings, switch to a north-up street map, and look up places or get directions.
+<p align="center"><samp>explore cities in 3d, search for places, and get directions in your terminal.</samp></p>
 
-[![60 fps landmark reel featuring the CN Tower, Tower Bridge, the Colosseum, Tokyo Tower, and Marina Bay Sands](https://raw.githubusercontent.com/Luthiraa/ascii-map/v2.2.1/docs/landmarks.webp)](https://github.com/Luthiraa/ascii-map/releases/download/v2.2.1/ascii-map-landmarks.mp4)
+<p align="center">
+  <a href="docs/ascii-map-demo.mp4">
+    <img src="docs/ascii-map-demo.gif" width="800" alt="rotating the toronto skyline, finding tokyo tower, getting directions in singapore, and exploring rome and london">
+  </a>
+  <br>
+  <samp><a href="docs/ascii-map-demo.mp4">watch the full demo at 60 fps</a></samp>
+</p>
 
-## Install and run
+## <samp>install and run</samp>
 
 ```sh
 npm install -g ascii-map-cli@latest
@@ -12,27 +18,29 @@ ascii-map --city toronto
 ascii-map --city tokyo --flat
 ```
 
-Requires Node.js 18+. Native builds are bundled for macOS, Windows, and Linux (glibc 2.35+) on x64 and ARM64.
+<samp>requires node.js 18+. supports macos, windows, and linux (glibc 2.35+) on x64 and arm64.</samp>
 
-## Controls
+## <samp>controls</samp>
 
-| Key | Action |
+| <samp>key</samp> | <samp>action</samp> |
 | --- | --- |
-| Arrows or WASD | Pan |
-| `+` / `-` | Zoom |
-| `J` / `L` · `I` / `K` | Rotate · tilt |
-| `Tab` | Switch between 3D and 2D |
-| `/` · `R` | Search · directions |
-| `?` · `Q` | Help · quit |
+| <samp>wasd or arrow keys</samp> | <samp>pan</samp> |
+| `+` / `-` | <samp>zoom</samp> |
+| `j` / `l` · `i` / `k` | <samp>rotate · tilt</samp> |
+| `tab` | <samp>switch between 3d and 2d</samp> |
+| `/` · `r` | <samp>search · directions</samp> |
+| `?` · `q` | <samp>help · quit</samp> |
 
-In Directions, use `Tab` to switch fields, `Enter` to search or select, and `F2` to change travel mode. Run `ascii-map --help` for CLI options.
+<samp>in directions, use <kbd>tab</kbd> to switch fields, <kbd>enter</kbd> to search or select, and <kbd>f2</kbd> to change travel mode. run <code>ascii-map --help</code> for all options.</samp>
 
-## Build from source
+## <samp>build from source</samp>
 
 ```sh
 cargo run --release --locked -- --city toronto
 ```
 
-Requires stable Rust and a native C toolchain. Add `--no-default-features` before `--` for a CPU-only build.
+<samp>requires stable rust and a native c toolchain. add <code>--no-default-features</code> before <code>--</code> for a cpu-only build.</samp>
 
-Map data © OpenStreetMap contributors, served by OpenFreeMap. Search uses Photon and directions use OSRM. [OpenStreetMap](https://www.openstreetmap.org/copyright) · [OpenFreeMap](https://openfreemap.org/)
+---
+
+<samp>map data © <a href="https://www.openstreetmap.org/copyright">openstreetmap contributors</a> · tiles by <a href="https://openfreemap.org/">openfreemap</a> · search by photon · directions by osrm</samp>
