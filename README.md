@@ -7,12 +7,10 @@ Explore real cities in your terminal. Orbit 3D buildings, switch to a north-up s
 ## Install and run
 
 ```sh
-npm install -g https://github.com/Luthiraa/ascii-map/releases/download/v2.2.1/ascii-map-cli-2.2.1.tgz
+npm install -g ascii-map-cli@latest
 ascii-map --city toronto
 ascii-map --city tokyo --flat
 ```
-
-Once npm lists version 2.2.1, install from the registry with `npm install -g ascii-map-cli@latest`.
 
 Requires Node.js 18+. Native builds are bundled for macOS, Windows, and Linux (glibc 2.35+) on x64 and ARM64.
 
