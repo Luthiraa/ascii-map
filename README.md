@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="docs/ascii-map-demo.mp4">
-    <img src="https://raw.githubusercontent.com/Luthiraa/ascii-map/main/docs/ascii-map-demo.gif?v=3d-reel" width="640" alt="3d city flyovers across tokyo, toronto, singapore, rome, sydney, new york, dubai, and london">
+    <img src="https://raw.githubusercontent.com/Luthiraa/ascii-map/44ff87fe9301e2a2e7524818f53377f5115be912/docs/ascii-map-demo.gif" width="640" alt="3d city flyovers across tokyo, toronto, singapore, rome, sydney, new york, dubai, and london">
   </a>
   <br>
   <samp><a href="docs/ascii-map-demo.mp4">watch the full demo at 60 fps</a></samp>
