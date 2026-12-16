@@ -126,10 +126,10 @@ impl<W: Write> Ansi<W> {
         cells: impl Iterator<Item = (u16, u16, &'a Cell)>,
     ) -> io::Result<()> {
         if self.direct {
-            return encode_diff(&mut self.writer, cells);
+            return encode_diff(&mut self.writer, cells, false);
         }
         self.output.clear();
-        encode_diff(&mut self.output, cells)?;
+        encode_diff(&mut self.output, cells, true)?;
         self.writer.write_all(&self.output)
     }
 }
@@ -156,6 +156,7 @@ pub fn outside_map(area: Rect, map: Rect) -> impl Iterator<Item = Range<usize>> 
 fn encode_diff<'a>(
     out: &mut impl Write,
     cells: impl Iterator<Item = (u16, u16, &'a Cell)>,
+    ansi: bool,
 ) -> io::Result<()> {
     let mut fg = Color::Reset;
     let mut bg = Color::Reset;
@@ -185,19 +186,25 @@ fn encode_diff<'a>(
         let change_fg = symbol != " " && cell.fg != fg;
         let change_bg = cell.bg != bg;
         if change_fg || change_bg {
-            let mut colors = Colors {
-                foreground: None,
-                background: None,
-            };
             if change_fg {
                 fg = cell.fg;
-                colors.foreground = Some(native(fg));
             }
             if change_bg {
                 bg = cell.bg;
-                colors.background = Some(native(bg));
             }
-            queue!(out, SetColors(colors))?;
+            let foreground = change_fg.then_some(fg);
+            let background = change_bg.then_some(bg);
+            if ansi {
+                write_color(out, foreground, background)?;
+            } else {
+                queue!(
+                    out,
+                    SetColors(Colors {
+                        foreground: foreground.map(native),
+                        background: background.map(native),
+                    })
+                )?;
+            }
         }
         out.write_all(symbol.as_bytes())?;
         // The viewer emits single-column glyphs and ASCII chrome.
@@ -207,6 +214,49 @@ fn encode_diff<'a>(
         queue!(out, SetAttribute(Attribute::Reset))?;
     }
     Ok(())
+}
+
+fn write_color(
+    out: &mut impl Write,
+    foreground: Option<Color>,
+    background: Option<Color>,
+) -> io::Result<()> {
+    // An SGR command can update both colors in one escape sequence.
+    let mut sequence = [0; 36];
+    sequence[..2].copy_from_slice(b"\x1b[");
+    let mut len = 2;
+    for (base, color) in [(b'3', foreground), (b'4', background)] {
+        let Some(color) = color else { continue };
+        if len > 2 {
+            sequence[len] = b';';
+            len += 1;
+        }
+        sequence[len] = base;
+        len += 1;
+        if let Color::Rgb(r, g, b) = color {
+            sequence[len..len + 3].copy_from_slice(b"8;2");
+            len += 3;
+            for value in [r, g, b] {
+                sequence[len] = b';';
+                len += 1;
+                if value >= 100 {
+                    sequence[len] = b'0' + value / 100;
+                    len += 1;
+                }
+                if value >= 10 {
+                    sequence[len] = b'0' + value / 10 % 10;
+                    len += 1;
+                }
+                sequence[len] = b'0' + value % 10;
+                len += 1;
+            }
+        } else {
+            sequence[len] = b'9';
+            len += 1;
+        }
+    }
+    sequence[len] = b'm';
+    out.write_all(&sequence[..=len])
 }
 
 fn shift_rows(buffer: &mut Buffer, area: Rect, [dx, dy]: [i16; 2]) {
@@ -245,6 +295,23 @@ pub fn native(color: Color) -> crossterm::style::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combines_two_full_rgb_colors_and_resets_independently() -> io::Result<()> {
+        let mut bytes = Vec::new();
+        write_color(
+            &mut bytes,
+            Some(Color::Rgb(255, 100, 201)),
+            Some(Color::Rgb(255, 199, 100)),
+        )?;
+        write_color(&mut bytes, None, Some(Color::Reset))?;
+        write_color(&mut bytes, Some(Color::Rgb(0, 9, 10)), None)?;
+        assert_eq!(
+            bytes,
+            b"\x1b[38;2;255;100;201;48;2;255;199;100m\x1b[49m\x1b[38;2;0;9;10m"
+        );
+        Ok(())
+    }
 
     #[test]
     fn moves_only_map_rows_and_discards_cells_at_the_edges() {

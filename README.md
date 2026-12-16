@@ -2,7 +2,7 @@
 
 Explore real cities in your terminal. Orbit 3D buildings, switch to a north-up street map, and look up places or get directions.
 
-[![60 fps landmark reel featuring the CN Tower, Tower Bridge, the Colosseum, Tokyo Tower, and Marina Bay Sands](https://raw.githubusercontent.com/Luthiraa/ascii-map/v2.2.0/docs/landmarks.webp)](https://github.com/Luthiraa/ascii-map/releases/download/v2.2.0/ascii-map-landmarks.mp4)
+[![60 fps landmark reel featuring the CN Tower, Tower Bridge, the Colosseum, Tokyo Tower, and Marina Bay Sands](https://raw.githubusercontent.com/Luthiraa/ascii-map/v2.2.1/docs/landmarks.webp)](https://github.com/Luthiraa/ascii-map/releases/download/v2.2.1/ascii-map-landmarks.mp4)
 
 ## Install and run
 

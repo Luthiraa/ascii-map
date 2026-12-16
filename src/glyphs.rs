@@ -239,10 +239,10 @@ fn resolve(raw: [u8; 8], x: usize, y: usize, ascii: bool, color: bool) -> Cell {
     // A terminal cell can show two colors. Assign the unrepresented samples to
     // the closer surface so a third color doesn't always erode the foreground.
     if urban && present.count_ones() > 2 {
-        for (i, material) in samples.into_iter().enumerate() {
-            if material != fg && material != bg && closer_to(material, fg, bg) {
-                mask |= 1 << i;
-            }
+        let mut closer = present & FOREGROUND_MATCHES[usize::from(fg)][usize::from(bg)];
+        while closer != 0 {
+            mask |= footprints[closer.trailing_zeros() as usize];
+            closer &= closer - 1;
         }
     } else if family(fg) != family(bg) {
         for (i, material) in samples.into_iter().enumerate() {
@@ -378,17 +378,42 @@ fn seam_cell(mask: u8, material: u8) -> Cell {
     }
 }
 
-fn closer_to(material: u8, foreground: u8, background: u8) -> bool {
-    let distance = |candidate: u8| {
-        let [r, g, b] = PALETTE[usize::from(material)];
-        let [cr, cg, cb] = PALETTE[usize::from(candidate)];
-        let square = |a, b| (i32::from(a) - i32::from(b)).pow(2);
-        (
-            family(material) != family(candidate),
-            square(r, cr) + square(g, cg) + square(b, cb),
-        )
-    };
-    distance(foreground) < distance(background)
+// The palette and material families are fixed. Resolve a color collision with
+// the same distance rule for every sample of a third material.
+const FOREGROUND_MATCHES: [[u32; PLAIN.len()]; PLAIN.len()] = {
+    let mut matches = [[0; PLAIN.len()]; PLAIN.len()];
+    let mut fg = 0;
+    while fg < PLAIN.len() {
+        let mut bg = 0;
+        while bg < PLAIN.len() {
+            let mut material = 0;
+            while material < PLAIN.len() {
+                let same_fg = family(material as u8) == family(fg as u8);
+                let same_bg = family(material as u8) == family(bg as u8);
+                if material != fg
+                    && material != bg
+                    && (same_fg && !same_bg
+                        || same_fg == same_bg
+                            && color_distance(material, fg) < color_distance(material, bg))
+                {
+                    matches[fg][bg] |= 1 << material;
+                }
+                material += 1;
+            }
+            bg += 1;
+        }
+        fg += 1;
+    }
+    matches
+};
+
+const fn color_distance(a: usize, b: usize) -> i32 {
+    let [r, g, blue] = PALETTE[a];
+    let [cr, cg, cb] = PALETTE[b];
+    let r = r as i32 - cr as i32;
+    let g = g as i32 - cg as i32;
+    let blue = blue as i32 - cb as i32;
+    r * r + g * g + blue * blue
 }
 
 const fn family(material: u8) -> u8 {
