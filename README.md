@@ -66,7 +66,7 @@ npm start -- --flat
 npm pack
 ```
 
-The local pack contains the binary for the platform that built it. The [Native npm package workflow](.github/workflows/npm.yml) builds and tests all six platforms, assembles a single tarball, and smoke-tests the installed CLI. It uploads the tarball as the `ascii-map-cli-npm` artifact. To publish a release, configure the package's npm trusted publisher for `Luthiraa/ascii-map` and `npm.yml`, then run the workflow on `main` with **Publish** enabled. Increment the version in both manifests and update both lockfiles before a subsequent release. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
+The local pack contains the binary for the platform that built it. The [Native npm package workflow](.github/workflows/npm.yml) builds and tests all six platforms, assembles a single tarball, and smoke-tests the installed CLI. It uploads the tarball as the `ascii-map-cli-npm` artifact. To publish a release, configure the package's npm trusted publisher for `Luthiraa/ascii-map` and `npm.yml`, leave **Environment** blank, and enable **Allow npm publish**. Run the workflow on `main` with **Publish** enabled. Increment the version in both manifests and update both lockfiles before a subsequent release. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
 ## Rendering and map data
 

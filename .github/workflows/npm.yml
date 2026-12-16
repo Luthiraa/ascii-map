@@ -88,8 +88,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
       - uses: actions/download-artifact@v4
         with:
           name: ascii-map-cli-npm
-      - run: npm publish ./ascii-map-cli-*.tgz --access public
+      - name: Publish using npm trusted publishing
+        run: npm publish ./ascii-map-cli-*.tgz --registry https://registry.npmjs.org/ --access public --loglevel verbose
